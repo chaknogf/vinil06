@@ -142,7 +142,7 @@ export class GameSessionService implements OnDestroy {
           this.#sendHello();
           // El host solo emite STATE cuando cambia la firma: sin pedirlo aquí,
           // quien reconecta se queda sin tablero hasta el siguiente cambio de fase.
-          this.#sync.publish('STATE_REQUEST', {});
+          this.#requestStateBurst();
         } else if (status !== 'connected') {
           this.#helloSent = false;
         }
@@ -279,9 +279,13 @@ export class GameSessionService implements OnDestroy {
     if (!role) return;
     if (role === 'player') {
       this.#sendHello(true);
-      if (this.connection() === 'connected') this.#sync.publish('STATE_REQUEST', {});
+      if (this.connection() === 'connected') this.#requestStateBurst();
     }
-    if (this.connection() !== 'connected') this.retryConnection();
+    if (this.connection() !== 'connected') {
+      setTimeout(() => {
+        if (this.role() && this.connection() !== 'connected') this.retryConnection();
+      }, 400);
+    }
   }
 
   /** Paso 1: el host elige opciones; el modal bloqueante se muestra antes de activar. */
@@ -624,10 +628,24 @@ export class GameSessionService implements OnDestroy {
     this.#helloSent = true;
   }
 
+  /** Re-pide snapshot varias veces (útil tras reconexión cuando el canal ya está open). */
+  #requestStateBurst(): void {
+    this.#sync.publish('STATE_REQUEST', {});
+    setTimeout(() => {
+      if (this.role() === 'player' && this.connection() === 'connected') {
+        this.#sync.publish('STATE_REQUEST', {});
+      }
+    }, 800);
+    setTimeout(() => {
+      if (this.role() === 'player' && this.connection() === 'connected') {
+        this.#sync.publish('STATE_REQUEST', {});
+      }
+    }, 2200);
+  }
+
   /**
-   * Presencia viva: el invitado repite su HELLO cada 4s (el host dedupe por
-   * clientId) y el host retira a quien dejó de enviarlo. Así el conteo funciona
-   * también cuando un celular pierde el DataChannel sin llegar a enviar BYE.
+   * Presencia viva (resiliencia en TypeScript): latidos, reintentos de HELLO,
+   * detección de silencio prolongado y re-pedido de estado. Sin servicios externos.
    */
   #startPresence(): void {
     this.#stopPresence();
@@ -647,13 +665,16 @@ export class GameSessionService implements OnDestroy {
           return;
         }
         this.#sendHello(true);
-        // Un DataChannel puede estar "open" sin entregar datos. Si el host
-        // calló más de 8 s, intentamos reconectar en vez de esperar forever.
-        if (
-          this.connection() === 'connected' &&
-          this.#lastStateAt > 0 &&
-          now - this.#lastStateAt > 8000
-        ) {
+        // Heartbeat implícito: si no hay PING/STATE en 10s, pedir estado.
+        if (this.connection() === 'connected') {
+          if (this.#lastStateAt > 0 && now - this.#lastStateAt > 10000) {
+            this.#sync.publish('STATE_REQUEST', {});
+          }
+          // Canal "abierto" pero muerto: reconectar con backoff del provider.
+          if (this.#lastStateAt > 0 && now - this.#lastStateAt > 18000) {
+            this.retryConnection();
+          }
+        } else if (this.connection() === 'unavailable') {
           this.retryConnection();
         }
         return;
@@ -682,11 +703,9 @@ export class GameSessionService implements OnDestroy {
         this.notice.set('La sala se cierra en 1 minuto. Termina la partida o empieza otra.');
       }
       if (this.role() !== 'host' || this.#sync.presence$) return;
-      // Los celulares estrangulan los timers en segundo plano: 12 s expulsaba
-      // a jugadores que seguían ahí. Ahora solo los marcamos ausentes y un
-      // HELLO posterior los recupera con su marcador intacto.
+      // Tolerancia alta para móviles en segundo plano: marcar ausente tarde.
       for (const [id, seen] of this.#lastSeen) {
-        if (now - seen > 45_000) {
+        if (now - seen > 60_000) {
           this.#lastSeen.delete(id);
           this.#engine.markPlayerDisconnected(id);
         }

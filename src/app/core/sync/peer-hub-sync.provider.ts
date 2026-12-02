@@ -5,13 +5,64 @@ import { environment } from '../../../environments/environment';
 import { ConnectionStatus, Role } from '../models/game.models';
 import { AnySyncMessage, RoomSyncProvider } from './room-sync.provider';
 
+function parseEnvelope(raw: unknown): AnySyncMessage | null {
+  let value: unknown = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object') return null;
+  const candidate = value as Partial<AnySyncMessage>;
+  if (
+    typeof candidate.kind !== 'string' ||
+    typeof candidate.roomCode !== 'string' ||
+    typeof candidate.clientId !== 'string'
+  ) {
+    return null;
+  }
+  return value as AnySyncMessage;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Backoff tipo "connectWithRetry": espera progresiva para reconectar sin saturar.
+ * Todo en TypeScript, sin servicios externos.
+ */
+async function connectWithRetry(
+  connectFn: () => Promise<boolean>,
+  maxAttempts = 6,
+  baseDelayMs = 600
+): Promise<boolean> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const ok = await connectFn();
+      if (ok) return true;
+    } catch {
+      // se reintenta
+    }
+    if (attempt === maxAttempts) return false;
+    const wait = Math.min(baseDelayMs * Math.pow(1.6, attempt - 1), 5000);
+    await delay(wait);
+  }
+  return false;
+}
+
 /**
  * Transporte peer-to-peer con el anfitrión como hub de su sala.
  *
- * El browser del host no puede ser un servidor TCP, pero sí un par WebRTC:
- * los invitados abren un DataChannel directo hacia él. PeerJS solo aporta el
- * signaling (y TURN si el NAT lo exige): el estado de la partida nunca se
- * guarda ni pasa por un servidor de la app.
+ * Nota (restricción “sin servicios externos”): PeerJS por defecto usa su
+ * servidor de señalización en la nube y este código usa STUN/TURN públicos
+ * (Open Relay). Eso son dependencias externas reales para atravesar NAT.
+ * Aquí se implementa resiliencia en TypeScript (reintentos con backoff,
+ * recreación de Peer, reintentos al abrir canal guest) para mejorar conexión
+ * y detección/recuperación, pero una conectividad remota fiable entre NAT
+ * estrictos suele requerir TURN/servidor de señal propios.
  */
 @Injectable()
 export class PeerHubSyncProvider implements RoomSyncProvider {
@@ -32,6 +83,7 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
   #roomId = '';
   #retryId: ReturnType<typeof setTimeout> | null = null;
   #retries = 0;
+  #guestConnectInFlight = false;
 
   connect(roomCode: string, role: Role, _clientId: string): void {
     this.disconnect();
@@ -55,9 +107,10 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
       if (this.#peer !== peer) return;
       if (this.#role === 'host') {
         this.#retries = 0;
+        this.lastError.set('');
         this.#status$.next('connected');
       } else {
-        this.#openGuestConnection();
+        this.#openGuestConnectionWithRetry();
       }
     });
 
@@ -69,7 +122,7 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
 
     peer.on('error', (error) => {
       if (this.#peer !== peer) return;
-      this.lastError.set(error?.type || 'peer-error');
+      this.lastError.set((error as { type?: string })?.type || 'peer-error');
       this.#status$.next('unavailable');
       // Vale para el host (ID ocupado, señalización caída) y para el jugador
       // (el anfitrión aún no abrió la sala, NAT, TURN sin respuesta…).
@@ -79,6 +132,7 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
   }
 
   #teardown(): void {
+    this.#guestConnectInFlight = false;
     if (this.#peer && !this.#peer.destroyed) this.#peer.destroy();
     this.#peer = null;
     for (const connection of this.#connections) connection.close();
@@ -121,6 +175,43 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
     this.#register(peer.connect(this.#roomId, { serialization: 'json' }));
   }
 
+  /**
+   * Invitado: reintentos con backoff al abrir canal (el host puede tardar o la
+   * primera negociación fallar). Todo en TypeScript, sin servicios externos.
+   */
+  #openGuestConnectionWithRetry(): void {
+    if (this.#guestConnectInFlight || this.#role !== 'player' || !this.#roomId) return;
+    this.#guestConnectInFlight = true;
+    void connectWithRetry(
+      async () => {
+        if (this.#role !== 'player' || !this.#roomId) return false;
+        const peer = this.#peer;
+        if (!peer || peer.destroyed) return false;
+        if (peer.disconnected) {
+          try {
+            peer.reconnect();
+          } catch {
+            return false;
+          }
+          await delay(400);
+          if (!this.#peer || this.#peer.destroyed || this.#peer.disconnected) return false;
+        }
+        this.#openGuestConnection();
+        // Damos tiempo a que el canal intente abrirse; el éxito real se marca en 'open'.
+        await delay(1200);
+        return this.#openConnections.size > 0;
+      },
+      6,
+      700
+    ).then((ok) => {
+      this.#guestConnectInFlight = false;
+      if (!ok && this.#role === 'player' && this.#roomId) {
+        this.#status$.next('unavailable');
+        this.#scheduleRetry();
+      }
+    });
+  }
+
   #register(connection: DataConnection): void {
     this.#connections.push(connection);
 
@@ -128,6 +219,7 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
       this.#retries = 0;
       this.#openConnections.add(connection);
       this.#connectionCount$.next(this.#openConnections.size);
+      this.lastError.set('');
       this.#status$.next('connected');
     });
 
@@ -159,32 +251,11 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
    */
   #scheduleRetry(): void {
     if (this.#retryId !== null || !this.#roomId) return;
-    const delay = Math.min(1500 * (this.#retries + 1), 5000);
+    const delayMs = Math.min(1200 * Math.pow(1.4, this.#retries), 6000);
     this.#retries++;
     this.#retryId = setTimeout(() => {
       this.#retryId = null;
       if (this.#roomId) this.#createPeer();
-    }, delay);
+    }, delayMs);
   }
-}
-
-function parseEnvelope(raw: unknown): AnySyncMessage | null {
-  let value: unknown = raw;
-  if (typeof value === 'string') {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return null;
-    }
-  }
-  if (!value || typeof value !== 'object') return null;
-  const candidate = value as Partial<AnySyncMessage>;
-  if (
-    typeof candidate.kind !== 'string' ||
-    typeof candidate.roomCode !== 'string' ||
-    typeof candidate.clientId !== 'string'
-  ) {
-    return null;
-  }
-  return value as AnySyncMessage;
 }
