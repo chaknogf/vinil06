@@ -8,20 +8,13 @@ export const environment = {
 
   /**
    * Proveedor de sincronización de sala:
-   * - 'peer': WebRTC con el host como hub (modo actual). No hay base de datos ni
-   *   servidor propio: el host distribuye el estado, que vive solo en RAM.
-   * - 'firebase': Realtime Database (respaldo opcional). Solo se activa si además
-   *   hay `firebase.databaseURL` configurado.
-   * - 'local': BroadcastChannel + RAM (pestañas del mismo navegador).
-   * - 'cloud': pub/sub efímero (WebSocket o Supabase), requiere `cloud.url` o cliente inyectado.
+   * - 'cloud': relay WebSocket propio (Fly) para conexión remota fiable.
+   * - 'peer': WebRTC con el host como hub (requiere TURN estable para 4G).
+   * - 'firebase': Realtime Database (respaldo opcional).
+   * - 'local': BroadcastChannel + RAM (solo pestañas del mismo navegador).
    */
-  syncProvider: 'peer' as 'local' | 'cloud' | 'peer' | 'firebase',
+  syncProvider: 'cloud' as 'local' | 'cloud' | 'peer' | 'firebase',
 
-  /**
-   * STUN + TURN público (Open Relay). El TURN es un relay de red: no guarda
-   * ningún dato de la partida. Necesario para mezclar Wi-Fi y datos móviles.
-   * Si las credenciales públicas dejan de servir, reemplazalas por las tuyas.
-   */
   peer: {
     signal: {
       host: 'vinil06-signal.fly.dev',
@@ -58,8 +51,8 @@ export const environment = {
   cloud: {
     /** Tipo de transporte: 'websocket' o 'supabase'. */
     transport: 'websocket' as 'websocket' | 'supabase',
-    /** p.ej. wss://tu-servidor.example.com/vinil06  (sin persistencia). */
-    url: '',
+    /** Relay WebSocket propio (Fly). */
+    url: 'wss://vinil06-relay.fly.dev/vinil06',
     /** Nombre del evento Broadcast usado por Supabase Realtime. */
     broadcastEvent: 'vinil06_sync',
     /** true -> si el transporte falla, se usa automáticamente BroadcastChannel local. */

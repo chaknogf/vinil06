@@ -10,7 +10,7 @@
 export const environment = {
   production: true,
   appName: 'Vinil06',
-  syncProvider: 'peer' as 'local' | 'cloud' | 'peer' | 'firebase',
+  syncProvider: 'cloud' as 'local' | 'cloud' | 'peer' | 'firebase',
   peer: {
     signal: {
       host: 'vinil06-signal.fly.dev',
@@ -41,7 +41,7 @@ export const environment = {
   roomTtlMs: 30 * 60 * 1000,
   cloud: {
     transport: 'websocket' as 'websocket' | 'supabase',
-    url: '',
+    url: 'wss://vinil06-relay.fly.dev/vinil06',
     broadcastEvent: 'vinil06_sync',
     fallbackToLocal: true
   },
