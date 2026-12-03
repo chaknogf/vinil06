@@ -61,11 +61,19 @@ export class WebSocketCloudTransport implements CloudTransport {
       return;
     }
 
-    const url = `${base}/${encodeURIComponent(roomCode)}?client=${encodeURIComponent(clientId)}`;
+    const url = `${base}?client=${encodeURIComponent(clientId)}`;
     const socket = new WebSocket(url);
     this.#socket = socket;
 
-    socket.onopen = () => this.#status$.next('connected');
+    socket.onopen = () => {
+      this.#status$.next('connected');
+      // Identificar sala al servidor relay.
+      try {
+        socket.send(JSON.stringify({ kind: 'JOIN', roomCode, clientId }));
+      } catch {
+        // ignore
+      }
+    };
     socket.onmessage = (event: MessageEvent<unknown>) => {
       if (typeof event.data === 'string') this.#raw$.next(event.data);
     };
