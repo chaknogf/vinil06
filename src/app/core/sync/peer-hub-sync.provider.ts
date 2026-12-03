@@ -99,8 +99,20 @@ export class PeerHubSyncProvider implements RoomSyncProvider {
    * automático" nunca volvía a conectar: aquí siempre se crea uno nuevo.
    */
   #createPeer(): void {
-    const options = { config: { iceServers: environment.peer.iceServers } };
-    const peer = this.#role === 'host' ? new Peer(this.#roomId, options) : new Peer(options);
+    const signal = environment.peer.signal as
+      | { host?: string; port?: number; path?: string; secure?: boolean }
+      | undefined;
+    const options: Record<string, unknown> = {
+      config: { iceServers: environment.peer.iceServers }
+    };
+    if (signal?.host) {
+      options['host'] = signal.host;
+      options['port'] = signal.port ?? (signal.secure ? 443 : 9000);
+      options['path'] = signal.path ?? '/peerjs';
+      options['secure'] = signal.secure !== false;
+    }
+    const peer =
+      this.#role === 'host' ? new Peer(this.#roomId, options as any) : new Peer(options as any);
     this.#peer = peer;
 
     peer.on('open', () => {

@@ -1,0 +1,37 @@
+app = "vinil06-turn"
+primary_region = "dfw"
+
+[build]
+  image = "ghcr.io/coturn/coturn"
+
+[env]
+  DEFAULT_REALM = "vinil06"
+
+[experimental]
+  cmd = [
+    "--log-file=stdout",
+    "--external-ip=$(detect-external-ip)",
+    "--listening-ip=0.0.0.0",
+    "--listening-ip=fly-global-services",
+    "--relay-ip=fly-global-services",
+    "--fingerprint",
+    "--no-cli",
+    "--verbose"
+  ]
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 3478
+  [[services.ports]]
+    port = 3478
+
+[[services]]
+  protocol = "udp"
+  internal_port = 3478
+  [[services.ports]]
+    port = 3478
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

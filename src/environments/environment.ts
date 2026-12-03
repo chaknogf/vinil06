@@ -23,6 +23,12 @@ export const environment = {
    * Si las credenciales públicas dejan de servir, reemplazalas por las tuyas.
    */
   peer: {
+    signal: {
+      host: 'vinil06-signal.fly.dev',
+      port: 443,
+      path: '/peerjs',
+      secure: true
+    },
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       {
